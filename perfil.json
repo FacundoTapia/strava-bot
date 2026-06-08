@@ -1,0 +1,23 @@
+{
+  "nombre": "Facundo",
+  "edad": 26,
+  "objetivo": "Terminar la Media Maratón de Buenos Aires en Agosto",
+  "tiempo_objetivo_21k": "Poder terminar la carrera en buen estado",
+  "trabajo": {
+    "descripcion": "Trabajo en Depósito. Armando pedidos y moviendo cajas pesadas. Fuerza y movilidad constante. Lunes de 8 a 18hs. Martes a Viernes de 8 a 17hs y Sabados de 9 a 13hs, un Sabado si, el otro no.",
+    "horas_diarias": 9,
+    "desgaste_fisico": "alto",
+    "modalidad": "presencial"
+  },
+  "cursada": {
+    "esta_cursando": true,
+    "descripcion": "Licenciatura en Ciencias de Datos en la UBA, actualmente cursando Algebra. Martes, Miercoles y Viernes de 20 a 23hs",
+    "desgaste_mental": "alto"
+  },
+  "disponibilidad_entrenar": {
+    "dias_disponibles": ["lunes", "jueves", "sabado", "domingo"],
+    "horas_por_sesion": 1
+  },
+  "historial_lesiones": "Ninguna lesión relevante",
+  "notas_extra": "Promedio de pasos diarios en los ultimos 6 meses de 20.000 pasos. Los Lunes y Martes son los dias mas pesados del trabajo porque hay mucho acumulado del fin de semana. De Martes a Miercoles duermo poco porque salgo de cursar tarde y entro temprano al trabajo al otro dia y tengo que cursar de vuelta."
+}
