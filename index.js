@@ -1,4 +1,30 @@
 require("dotenv").config();
+
+// Telegram tiene límite de 4096 caracteres por mensaje
+// Esta función divide el texto en partes y las manda de a una
+async function sendLongMessage(ctx, text) {
+  const MAX = 4000;
+  if (text.length <= MAX) {
+    await ctx.reply(text);
+    return;
+  }
+  // Divide por párrafos para no cortar en el medio de una oración
+  const partes = [];
+  let actual = "";
+  for (const parrafo of text.split("\n")) {
+    if ((actual + parrafo).length > MAX) {
+      partes.push(actual);
+      actual = "";
+    }
+    actual += parrafo + "\n";
+  }
+  if (actual) partes.push(actual);
+
+  for (const parte of partes) {
+    await ctx.reply(parte);
+  }
+}
+
 const { Telegraf } = require("telegraf");
 const { connectDB, RegistroDiario } = require("./db");
 const { getPlanSemanal, ajustarEntrenamiento, chatWithCoach } = require("./coach");
@@ -37,7 +63,7 @@ bot.command("plan", async (ctx) => {
     const header = esNuevo
       ? "✅ Generé tu plan para esta semana:\n\n"
       : "📋 Tu plan de esta semana:\n\n";
-    await ctx.reply(header + plan);
+    await sendLongMessage(ctx, header + plan);
   } catch (error) {
     await ctx.reply("Hubo un error al obtener el plan. Intentá de nuevo.");
     console.error(error);
@@ -57,7 +83,7 @@ bot.command("nuevoPlan", async (ctx) => {
   await ctx.reply("🗑️ Plan anterior borrado. Generando uno nuevo...");
   try {
     const { plan } = await getPlanSemanal();
-    await ctx.reply("✅ Nuevo plan generado:\n\n" + plan);
+    await sendLongMessage(ctx, "✅ Nuevo plan generado:\n\n" + plan);
   } catch (error) {
     await ctx.reply("Error al generar el plan.");
     console.error(error);
@@ -113,7 +139,7 @@ bot.on("text", async (ctx) => {
           entrenamientoAjustado: ajuste,
         });
 
-        await ctx.reply("💬 Tu entrenamiento de hoy:\n\n" + ajuste);
+        await sendLongMessage(ctx, "💬 Tu entrenamiento de hoy:\n\n" + ajuste);
       } catch (error) {
         await ctx.reply("Error al procesar el check-in.");
         console.error(error);
@@ -126,7 +152,7 @@ bot.on("text", async (ctx) => {
   await ctx.reply("⏳ Consultando tus datos...");
   try {
     const respuesta = await chatWithCoach(msg);
-    await ctx.reply(respuesta);
+    await sendLongMessage(ctx, respuesta);
   } catch (error) {
     if (error.status === 503) {
       await ctx.reply("⚠️ Gemini está saturado ahora. Esperá un minuto y volvé a intentarlo.");
