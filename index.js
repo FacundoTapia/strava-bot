@@ -191,10 +191,15 @@ http.createServer((req, res) => {
   res.end("Bot activo");
 }).listen(PORT, () => {
   console.log(`🌐 Servidor HTTP escuchando en puerto ${PORT}`);
+  
+  // El bot arranca dentro del callback, garantizando que el puerto
+  // ya está abierto antes de que Render lo escanee
+  bot.launch();
+  console.log("🤖 Bot de running activo. Escribile desde Telegram.");
 });
 
-bot.launch();
-console.log("🤖 Bot de running activo. Escribile desde Telegram.");
+process.once("SIGINT", () => bot.stop("SIGINT"));
+process.once("SIGTERM", () => bot.stop("SIGTERM"));
 
 // Apagado limpio con Ctrl+C
 process.once("SIGINT", () => bot.stop("SIGINT"));
