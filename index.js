@@ -1,206 +1,154 @@
 require("dotenv").config();
 const { Telegraf } = require("telegraf");
-const axios = require("axios");
-const fs = require("fs");
-const { GoogleGenAI } = require("@google/genai");
+const { connectDB, RegistroDiario } = require("./db");
+const { getPlanSemanal, ajustarEntrenamiento, chatWithCoach } = require("./coach");
+const http = require("http");
 
-const genai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 const bot = new Telegraf(process.env.TELEGRAM_TOKEN);
 const MY_CHAT_ID = process.env.MY_CHAT_ID;
 
-// ── STRAVA ─────────────────────────────────────────────────────
+// Estado temporal del check-in (en memoria, alcanaza para esto)
+const checkinState = {};
 
-async function getAccessToken() {
-  const response = await axios.post("https://www.strava.com/oauth/token", {
-    client_id: process.env.STRAVA_CLIENT_ID,
-    client_secret: process.env.STRAVA_CLIENT_SECRET,
-    refresh_token: process.env.STRAVA_REFRESH_TOKEN,
-    grant_type: "refresh_token",
-  });
-  return response.data.access_token;
-}
-
-async function getRecentRuns(accessToken) {
-  const response = await axios.get(
-    "https://www.strava.com/api/v3/athlete/activities",
-    {
-      headers: { Authorization: `Bearer ${accessToken}` },
-      params: { per_page: 40, page: 1 },
-    }
-  );
-
-  const runs = response.data.filter((a) => a.type === "Run");
-
-  return runs.map((a) => {
-    const speedMps = a.average_speed;
-    let ritmoMinKm = "N/A";
-    if (speedMps > 0) {
-      const pace = 16.6667 / speedMps;
-      const minutes = Math.floor(pace);
-      const seconds = Math.floor((pace - minutes) * 60)
-        .toString()
-        .padStart(2, "0");
-      ritmoMinKm = `${minutes}:${seconds}`;
-    }
-    return {
-      fecha: a.start_date_local,
-      distancia_km: (a.distance / 1000).toFixed(2),
-      duracion_minutos: Math.floor(a.moving_time / 60),
-      ritmo_medio_min_km: ritmoMinKm,
-      frecuencia_cardiaca_media: a.average_heartrate || "No registrada",
-      desnivel_positivo: a.total_elevation_gain,
-    };
-  });
-}
-
-// ── GEMINI ─────────────────────────────────────────────────────
-
-// El historial de conversación se guarda en memoria mientras el bot está corriendo
-// Esto permite el ida y vuelta real con contexto acumulado
-const conversationHistory = [];
-
-async function chatWithCoach(userMessage) {
-  // Leemos el perfil y las carreras frescos en cada mensaje
-  const perfil = JSON.parse(fs.readFileSync("perfil.json", "utf8"));
-  const accessToken = await getAccessToken();
-  const runs = await getRecentRuns(accessToken);
-
-  // El system prompt se arma con TODO el contexto: perfil + carreras
-  // Esto va al inicio de cada conversación para que Gemini nunca pierda el hilo
-  const systemContext = `
-Sos el entrenador personal de running de ${perfil.nombre}, un corredor que se prepara 
-para la Media Maratón de Buenos Aires en agosto.
-
-PERFIL DEL ATLETA:
-${JSON.stringify(perfil, null, 2)}
-
-HISTORIAL DE CARRERAS EN STRAVA (últimas ${runs.length} corridas):
-${JSON.stringify(runs, null, 2)}
-
-INSTRUCCIONES:
-- Hablale siempre de vos, con lenguaje argentino y expresiones locales
-- Basá SIEMPRE tus respuestas en sus datos reales de Strava y su perfil
-- Tené en cuenta su carga laboral y de cursada al recomendar entrenamientos
-- Sé directo, motivador y concreto
-- Si te pregunta algo que no tiene que ver con running, redirigilo amablemente
-- Recordá el contexto de mensajes anteriores en la conversación
-`;
-
-  // Agregamos el mensaje del usuario al historial
-  conversationHistory.push({
-    role: "user",
-    content: userMessage,
-  });
-
-  // Armamos el prompt completo: contexto del sistema + historial de la charla
-  const fullPrompt = `
-${systemContext}
-
-CONVERSACIÓN HASTA AHORA:
-${conversationHistory
-  .map((m) => `${m.role === "user" ? "Atleta" : "Coach"}: ${m.content}`)
-  .join("\n")}
-
-Respondé como Coach al último mensaje del atleta.
-`;
-
-  const result = await genai.models.generateContent({
-    model: "gemini-2.5-flash",
-    contents: fullPrompt,
-  });
-
-  const response = result.text;
-
-  // Guardamos la respuesta del coach en el historial
-  conversationHistory.push({
-    role: "assistant",
-    content: response,
-  });
-
-  return response;
-}
-
-// ── TELEGRAM BOT ───────────────────────────────────────────────
-
-// Middleware de seguridad: solo responde a tu chat ID
+// ── SEGURIDAD ──────────────────────────────────────────────────
 bot.use((ctx, next) => {
-  if (ctx.from.id.toString() !== MY_CHAT_ID) {
-    console.log(`Mensaje bloqueado de chat ID desconocido: ${ctx.from.id}`);
-    return;
-  }
+  if (ctx.from.id.toString() !== MY_CHAT_ID) return;
   return next();
 });
 
-// Comando /start — saludo inicial
+// ── COMANDOS ───────────────────────────────────────────────────
+
 bot.start(async (ctx) => {
-  const perfil = JSON.parse(fs.readFileSync("perfil.json", "utf8"));
   await ctx.reply(
-    `¡Hola ${perfil.nombre}! 🏃‍♂️ Soy tu coach de running.\n\n` +
-    `Ya tengo cargado tu perfil y tus carreras de Strava. ` +
-    `Preguntame lo que quieras: cómo venís, qué entrenar esta semana, ` +
-    `cómo distribuir los días con la cursada... ¡Lo que necesites!`
+    "¡Hola! 🏃‍♂️ Soy tu coach de running.\n\n" +
+    "Comandos disponibles:\n" +
+    "/plan — Ver el plan de esta semana\n" +
+    "/hoy — Check-in diario y ajuste del entrenamiento\n" +
+    "/nuevoPlan — Generar un plan nuevo (borra el actual)\n\n" +
+    "O escribime cualquier pregunta sobre tu entrenamiento."
   );
 });
 
-// Comando /resumen — análisis completo sin preguntar nada
-bot.command("resumen", async (ctx) => {
-  await ctx.reply("📊 Analizando tus carreras, dame un segundo...");
+// Ver o generar el plan semanal
+bot.command("plan", async (ctx) => {
+  await ctx.reply("📋 Consultando tu plan...");
   try {
-    const respuesta = await chatWithCoach(
-      "Haceme un resumen completo de cómo vengo entrenando y dame un diagnóstico honesto para la 21K."
-    );
-    await ctx.reply(respuesta);
+    const { plan, esNuevo } = await getPlanSemanal();
+    const header = esNuevo
+      ? "✅ Generé tu plan para esta semana:\n\n"
+      : "📋 Tu plan de esta semana:\n\n";
+    await ctx.reply(header + plan);
   } catch (error) {
-    if (error.status === 503) {
-      await ctx.reply("⚠️ Gemini está saturado ahora. Esperá un minuto y volvé a intentarlo.");
-    } else {
-      await ctx.reply("Che, algo falló. Revisá la consola para ver el error.");
-      console.error(error);
-    }
+    await ctx.reply("Hubo un error al obtener el plan. Intentá de nuevo.");
+    console.error(error);
   }
 });
 
-// Cualquier mensaje de texto — conversación libre
-bot.on("text", async (ctx) => {
-  const userMessage = ctx.message.text;
-  console.log(`Mensaje recibido: ${userMessage}`);
-
-  // Le avisamos al usuario que estamos procesando
-  await ctx.reply("⏳ Consultando tus datos...");
-
+// Forzar un plan nuevo
+bot.command("nuevoPlan", async (ctx) => {
+  const { Plan } = require("./db");
+  const semana = (() => {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), 0, 1);
+    const week = Math.ceil(((now - start) / 86400000 + start.getDay() + 1) / 7);
+    return `${now.getFullYear()}-W${week}`;
+  })();
+  await Plan.deleteOne({ semana });
+  await ctx.reply("🗑️ Plan anterior borrado. Generando uno nuevo...");
   try {
-    const respuesta = await chatWithCoach(userMessage);
+    const { plan } = await getPlanSemanal();
+    await ctx.reply("✅ Nuevo plan generado:\n\n" + plan);
+  } catch (error) {
+    await ctx.reply("Error al generar el plan.");
+    console.error(error);
+  }
+});
+
+// Check-in diario — flujo de preguntas
+bot.command("hoy", async (ctx) => {
+  checkinState[MY_CHAT_ID] = { paso: "sueno" };
+  await ctx.reply("Buenos días! 🌅 Antes de ver tu entrenamiento de hoy, contame:\n\n¿Cómo dormiste?\n\n1️⃣ Bien\n2️⃣ Regular\n3️⃣ Mal");
+});
+
+// ── MENSAJES DE TEXTO ──────────────────────────────────────────
+bot.on("text", async (ctx) => {
+  const msg = ctx.message.text;
+  const estado = checkinState[MY_CHAT_ID];
+
+  // Si hay un check-in en curso, procesamos las respuestas del flujo
+  if (estado) {
+    if (estado.paso === "sueno") {
+      const opciones = { "1": "bien", "2": "regular", "3": "mal" };
+      estado.sueno = opciones[msg] || msg;
+      estado.paso = "estres";
+      await ctx.reply("¿Cómo estás de estrés hoy?\n\n1️⃣ Bajo\n2️⃣ Medio\n3️⃣ Alto");
+      return;
+    }
+
+    if (estado.paso === "estres") {
+      const opciones = { "1": "bajo", "2": "medio", "3": "alto" };
+      estado.estres = opciones[msg] || msg;
+      estado.paso = "molestias";
+      await ctx.reply("¿Tenés alguna molestia física? (dolor muscular, rodilla, etc.)\nSi no tenés nada, escribí 'No'");
+      return;
+    }
+
+    if (estado.paso === "molestias") {
+      estado.molestias = msg;
+      delete checkinState[MY_CHAT_ID]; // Limpiamos el estado
+
+      await ctx.reply("⏳ Analizando tu estado y ajustando el entrenamiento...");
+
+      try {
+        const { plan } = await getPlanSemanal();
+        const ajuste = await ajustarEntrenamiento(plan, estado);
+
+        // Guardamos el registro en MongoDB
+        const hoy = new Date().toISOString().split("T")[0];
+        await RegistroDiario.create({
+          fecha: hoy,
+          sueno: estado.sueno,
+          estres: estado.estres,
+          molestias: estado.molestias,
+          entrenamientoAjustado: ajuste,
+        });
+
+        await ctx.reply("💬 Tu entrenamiento de hoy:\n\n" + ajuste);
+      } catch (error) {
+        await ctx.reply("Error al procesar el check-in.");
+        console.error(error);
+      }
+      return;
+    }
+  }
+
+  // Conversación libre
+  await ctx.reply("⏳ Consultando tus datos...");
+  try {
+    const respuesta = await chatWithCoach(msg);
     await ctx.reply(respuesta);
   } catch (error) {
     if (error.status === 503) {
       await ctx.reply("⚠️ Gemini está saturado ahora. Esperá un minuto y volvé a intentarlo.");
     } else {
-      await ctx.reply("Che, algo falló. Revisá la consola para ver el error.");
+      await ctx.reply("Algo falló. Revisá los logs.");
       console.error(error);
     }
   }
 });
 
 // ── ARRANQUE ───────────────────────────────────────────────────
-
-const http = require("http");
 const PORT = process.env.PORT || 3000;
 
 http.createServer((req, res) => {
   res.writeHead(200);
   res.end("Bot activo");
-}).listen(PORT, () => {
+}).listen(PORT, async () => {
   console.log(`🌐 Servidor HTTP escuchando en puerto ${PORT}`);
-  
-  // El bot arranca dentro del callback, garantizando que el puerto
-  // ya está abierto antes de que Render lo escanee
+  await connectDB();
   bot.launch();
-  console.log("🤖 Bot de running activo. Escribile desde Telegram.");
+  console.log("🤖 Bot de running activo.");
 });
 
-process.once("SIGINT", () => bot.stop("SIGINT"));
-process.once("SIGTERM", () => bot.stop("SIGTERM"));
-
-// Apagado limpio con Ctrl+C
 process.once("SIGINT", () => bot.stop("SIGINT"));
 process.once("SIGTERM", () => bot.stop("SIGTERM"));
