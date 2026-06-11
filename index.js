@@ -1,4 +1,9 @@
 require("dotenv").config();
+const { Telegraf } = require("telegraf");
+const { connectDB, RegistroDiario } = require("./db");
+const { getPlanSemanal, ajustarEntrenamiento, chatWithCoach } = require("./coach");
+const http = require("http");
+const cron = require("node-cron");
 
 // Telegram tiene límite de 4096 caracteres por mensaje
 // Esta función divide el texto en partes y las manda de a una
@@ -24,11 +29,6 @@ async function sendLongMessage(ctx, text) {
     await ctx.reply(parte);
   }
 }
-
-const { Telegraf } = require("telegraf");
-const { connectDB, RegistroDiario } = require("./db");
-const { getPlanSemanal, ajustarEntrenamiento, chatWithCoach } = require("./coach");
-const http = require("http");
 
 const bot = new Telegraf(process.env.TELEGRAM_TOKEN);
 const MY_CHAT_ID = process.env.MY_CHAT_ID;
@@ -90,10 +90,19 @@ bot.command("nuevoPlan", async (ctx) => {
   }
 });
 
-// Check-in diario — flujo de preguntas
-bot.command("hoy", async (ctx) => {
+// Función que arranca el flujo del check-in
+// La usamos tanto en /hoy como en el cron automático
+async function iniciarCheckin() {
   checkinState[MY_CHAT_ID] = { paso: "sueno" };
-  await ctx.reply("Buenos días! 🌅 Antes de ver tu entrenamiento de hoy, contame:\n\n¿Cómo dormiste?\n\n1️⃣ Bien\n2️⃣ Regular\n3️⃣ Mal");
+  await bot.telegram.sendMessage(
+    MY_CHAT_ID,
+    "☀️ ¡Buenos días! Check-in de hoy:\n\n" +
+    "¿Cuántas horas dormiste? (escribí el número, ej: 6.5)"
+  );
+}
+
+bot.command("hoy", async (ctx) => {
+  await iniciarCheckin();
 });
 
 // ── MENSAJES DE TEXTO ──────────────────────────────────────────
@@ -102,51 +111,54 @@ bot.on("text", async (ctx) => {
   const estado = checkinState[MY_CHAT_ID];
 
   // Si hay un check-in en curso, procesamos las respuestas del flujo
-  if (estado) {
-    if (estado.paso === "sueno") {
-      const opciones = { "1": "bien", "2": "regular", "3": "mal" };
-      estado.sueno = opciones[msg] || msg;
-      estado.paso = "estres";
-      await ctx.reply("¿Cómo estás de estrés hoy?\n\n1️⃣ Bajo\n2️⃣ Medio\n3️⃣ Alto");
+if (estado) {
+  if (estado.paso === "sueno") {
+    const horas = parseFloat(msg);
+    if (isNaN(horas) || horas < 0 || horas > 24) {
+      await ctx.reply("Escribí solo el número de horas, ej: 6.5");
       return;
     }
-
-    if (estado.paso === "estres") {
-      const opciones = { "1": "bajo", "2": "medio", "3": "alto" };
-      estado.estres = opciones[msg] || msg;
-      estado.paso = "molestias";
-      await ctx.reply("¿Tenés alguna molestia física? (dolor muscular, rodilla, etc.)\nSi no tenés nada, escribí 'No'");
-      return;
-    }
-
-    if (estado.paso === "molestias") {
-      estado.molestias = msg;
-      delete checkinState[MY_CHAT_ID]; // Limpiamos el estado
-
-      await ctx.reply("⏳ Analizando tu estado y ajustando el entrenamiento...");
-
-      try {
-        const { plan } = await getPlanSemanal();
-        const ajuste = await ajustarEntrenamiento(plan, estado);
-
-        // Guardamos el registro en MongoDB
-        const hoy = new Date().toISOString().split("T")[0];
-        await RegistroDiario.create({
-          fecha: hoy,
-          sueno: estado.sueno,
-          estres: estado.estres,
-          molestias: estado.molestias,
-          entrenamientoAjustado: ajuste,
-        });
-
-        await sendLongMessage(ctx, "💬 Tu entrenamiento de hoy:\n\n" + ajuste);
-      } catch (error) {
-        await ctx.reply("Error al procesar el check-in.");
-        console.error(error);
-      }
-      return;
-    }
+    estado.horas_sueno = horas;
+    estado.paso = "estres";
+    await ctx.reply("¿Cómo estás de estrés hoy?\n\n1️⃣ Bajo\n2️⃣ Medio\n3️⃣ Alto");
+    return;
   }
+
+  if (estado.paso === "estres") {
+    const opciones = { "1": "bajo", "2": "medio", "3": "alto" };
+    estado.estres = opciones[msg] || msg;
+    estado.paso = "molestias";
+    await ctx.reply("¿Tenés alguna molestia física? (dolor muscular, rodilla, etc.)\nSi no tenés nada, escribí 'No'");
+    return;
+  }
+
+  if (estado.paso === "molestias") {
+    estado.molestias = msg;
+    delete checkinState[MY_CHAT_ID];
+
+    await ctx.reply("⏳ Analizando tu estado y ajustando el entrenamiento...");
+
+    try {
+      const { plan } = await getPlanSemanal();
+      const ajuste = await ajustarEntrenamiento(plan, estado);
+
+      const hoy = new Date().toISOString().split("T")[0];
+      await RegistroDiario.create({
+        fecha: hoy,
+        horas_sueno: estado.horas_sueno,  // ← cambió de sueno a horas_sueno
+        estres: estado.estres,
+        molestias: estado.molestias,
+        entrenamientoAjustado: ajuste,
+      });
+
+      await sendLongMessage(ctx, "💬 Tu entrenamiento de hoy:\n\n" + ajuste);
+    } catch (error) {
+      await ctx.reply("Error al procesar el check-in.");
+      console.error(error);
+    }
+    return;
+  }
+}
 
   // Conversación libre
   await ctx.reply("⏳ Consultando tus datos...");
@@ -174,6 +186,21 @@ http.createServer((req, res) => {
   await connectDB();
   bot.launch();
   console.log("🤖 Bot de running activo.");
+});
+
+// Cron: todos los días a las 11:00 UTC (8:00 AM Argentina)
+cron.schedule("0 11 * * *", async () => {
+  console.log("⏰ Enviando check-in automático...");
+  try {
+    await bot.telegram.sendMessage(
+      MY_CHAT_ID,
+      "☀️ ¡Buenos días! Check-in de hoy:\n\n" +
+      "¿Cuántas horas dormiste? (escribí el número, ej: 6.5)"
+    );
+    checkinState[MY_CHAT_ID] = { paso: "sueno" };
+  } catch (error) {
+    console.error("Error enviando check-in automático:", error);
+  }
 });
 
 process.once("SIGINT", () => bot.stop("SIGINT"));

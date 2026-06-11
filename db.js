@@ -15,11 +15,11 @@ const planSchema = new mongoose.Schema({
 
 // Registro diario: guarda el check-in de cada día
 const registroDiarioSchema = new mongoose.Schema({
-  fecha: String,         // ej: "2026-06-08"
-  sueno: String,         // "bien" | "mal" | "regular"
-  estres: String,        // "bajo" | "medio" | "alto"
-  molestias: String,     // descripción libre
-  entrenamientoAjustado: String,  // qué terminó haciendo ese día
+  fecha: String,
+  horas_sueno: Number,        // ej: 6.5
+  estres: String,             // "bajo" | "medio" | "alto"
+  molestias: String,
+  entrenamientoAjustado: String,
   creadoEl: { type: Date, default: Date.now },
 });
 

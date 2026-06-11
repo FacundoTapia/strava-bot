@@ -66,24 +66,35 @@ Formato: un párrafo de diagnóstico breve, luego los 7 días claramente separad
 async function ajustarEntrenamiento(planSemanal, checkin) {
   const hoy = new Date().toLocaleDateString("es-AR", { weekday: "long" });
 
+  // Evaluamos las horas de sueño para dar contexto al coach
+  let calidadSueno;
+  if (checkin.horas_sueno >= 8) calidadSueno = "excelente";
+  else if (checkin.horas_sueno >= 7) calidadSueno = "buena";
+  else if (checkin.horas_sueno >= 6) calidadSueno = "regular";
+  else calidadSueno = "insuficiente";
+
   const prompt = `
 Sos un entrenador de running. Tu atleta tiene este plan semanal:
 
 ${planSemanal}
 
 Hoy es ${hoy}. El atleta reporta:
-- Sueño: ${checkin.sueno}
+- Horas de sueño: ${checkin.horas_sueno}hs (calidad: ${calidadSueno})
 - Estrés: ${checkin.estres}
 - Molestias físicas: ${checkin.molestias}
 
 Analizá cómo está y decidí:
 1. Si puede hacer el entrenamiento planificado para hoy tal cual
-2. Si conviene modificarlo (ej: bajar intensidad, acortar distancia)
+2. Si conviene modificarlo (bajar intensidad, acortar distancia)
 3. Si conviene descansar directamente
+
+Con menos de 6hs de sueño o estrés alto, bajá la intensidad o sugerí descanso.
+Con 6-7hs y estrés medio, podés mantener el plan pero con menor exigencia.
+Con 7hs o más y estrés bajo, el plan original está bien.
 
 Respondé con:
 - Una evaluación corta de su estado (2 líneas)
-- El entrenamiento ajustado para HOY solamente (no toques el resto de la semana)
+- El entrenamiento ajustado para HOY solamente
 - Una frase motivadora
 
 Usá lenguaje argentino, hablale de vos.
