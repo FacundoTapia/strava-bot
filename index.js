@@ -167,8 +167,8 @@ bot.on("text", async (ctx) => {
 const PORT = process.env.PORT || 3000;
 
 http.createServer((req, res) => {
-  res.writeHead(200);
-  res.end("Bot activo");
+  res.writeHead(200, { "Content-Type": "text/plain" });
+  res.end("ok");
 }).listen(PORT, async () => {
   console.log(`🌐 Servidor HTTP escuchando en puerto ${PORT}`);
   await connectDB();
