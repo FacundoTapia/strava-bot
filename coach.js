@@ -110,7 +110,22 @@ async function chatWithCoach(userMessage) {
   const { perfil, runs } = await getContexto();
   const { plan } = await getPlanSemanal();
 
+  const hoy = new Date().toLocaleDateString("es-AR", {
+    weekday: "long", year: "numeric", month: "long", day: "numeric"
+  });
+
+  // Separamos la carrera más reciente del resto, así Gemini no tiene que adivinar
+  const ultimaCarrera = runs.length > 0 ? runs[0] : null;
+  const restoHistorial = runs.slice(1);
+
   const systemContext = `
+Sos un script de Node.js, no un asistente con acceso a internet.
+NO podés navegar ni acceder a ninguna plataforma externa por tu cuenta.
+Los datos de Strava YA te los provee el sistema en el JSON de abajo — no los pidas, no digas que no podés acceder a ellos.
+Si el array de carreras está vacío, decile al atleta: "Che, no me pude conectar a tu Strava. Fijate si venció el Token o las credenciales en Render" y no inventes datos.
+
+HOY ES: ${hoy}
+
 Sos el entrenador personal de running de ${perfil.nombre}.
 Se prepara para la Media Maratón de Buenos Aires en agosto.
 
@@ -120,19 +135,24 @@ ${JSON.stringify(perfil, null, 2)}
 PLAN SEMANAL ACTUAL (NO lo cambiés salvo que el atleta lo pida explícitamente):
 ${plan}
 
-HISTORIAL DE CARRERAS:
-${JSON.stringify(runs, null, 2)}
+ÚLTIMA CARRERA REGISTRADA (la más reciente, usala si te preguntan "cómo me fue", "la última carrera", etc.):
+${ultimaCarrera ? JSON.stringify(ultimaCarrera, null, 2) : "No hay carreras registradas todavía."}
+
+RESTO DEL HISTORIAL (carreras anteriores, para contexto general de progreso):
+${JSON.stringify(restoHistorial, null, 2)}
 
 Respondé en español argentino, directo y motivador.
 `;
 
-  conversationHistory.push({ role: "user", content: userMessage });
+  conversationHistory.push({ role: "user", content: userMessage, fecha: hoy });
 
   const fullPrompt = `
 ${systemContext}
 
-CONVERSACIÓN:
+CONVERSACIÓN DE HOY (ignorá cualquier dato de check-ins de días anteriores que aparezca antes de "=== HOY ==="):
+=== HOY ===
 ${conversationHistory
+  .filter((m) => m.fecha === hoy)
   .map((m) => `${m.role === "user" ? "Atleta" : "Coach"}: ${m.content}`)
   .join("\n")}
 
@@ -140,8 +160,19 @@ Respondé como Coach.
 `;
 
   const response = await gemini(fullPrompt);
-  conversationHistory.push({ role: "assistant", content: response });
+  conversationHistory.push({ role: "assistant", content: response, fecha: hoy });
   return response;
 }
 
-module.exports = { getPlanSemanal, ajustarEntrenamiento, chatWithCoach };
+function registrarCheckinEnHistorial(checkin, ajuste) {
+  const hoy = new Date().toLocaleDateString("es-AR", {
+    weekday: "long", year: "numeric", month: "long", day: "numeric"
+  });
+  conversationHistory.push({
+    role: "assistant",
+    content: `[Check-in de hoy ya realizado] Dormiste ${checkin.horas_sueno}hs, estrés ${checkin.estres}, molestias: ${checkin.molestias}. Entrenamiento ajustado para hoy: ${ajuste}`,
+    fecha: hoy,
+  });
+}
+
+module.exports = { getPlanSemanal, ajustarEntrenamiento, chatWithCoach, registrarCheckinEnHistorial };

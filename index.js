@@ -1,7 +1,7 @@
 require("dotenv").config();
 const { Telegraf } = require("telegraf");
 const { connectDB, RegistroDiario } = require("./db");
-const { getPlanSemanal, ajustarEntrenamiento, chatWithCoach } = require("./coach");
+const { getPlanSemanal, ajustarEntrenamiento, chatWithCoach, registrarCheckinEnHistorial } = require("./coach");
 const http = require("http");
 const cron = require("node-cron");
 
@@ -132,32 +132,39 @@ if (estado) {
     return;
   }
 
-  if (estado.paso === "molestias") {
-    estado.molestias = msg;
-    delete checkinState[MY_CHAT_ID];
+if (estado.paso === "molestias") {
+  estado.molestias = msg;
+  delete checkinState[MY_CHAT_ID];
 
-    await ctx.reply("⏳ Analizando tu estado y ajustando el entrenamiento...");
+  await ctx.reply("⏳ Analizando tu estado y ajustando el entrenamiento...");
 
-    try {
-      const { plan } = await getPlanSemanal();
-      const ajuste = await ajustarEntrenamiento(plan, estado);
+  try {
+    const { plan } = await getPlanSemanal();
+    const ajuste = await ajustarEntrenamiento(plan, estado);
 
-      const hoy = new Date().toISOString().split("T")[0];
-      await RegistroDiario.create({
-        fecha: hoy,
-        horas_sueno: estado.horas_sueno,  // ← cambió de sueno a horas_sueno
-        estres: estado.estres,
-        molestias: estado.molestias,
-        entrenamientoAjustado: ajuste,
-      });
+    const hoy = new Date().toISOString().split("T")[0];
+    await RegistroDiario.create({
+      fecha: hoy,
+      horas_sueno: estado.horas_sueno,
+      estres: estado.estres,
+      molestias: estado.molestias,
+      entrenamientoAjustado: ajuste,
+    });
 
-      await sendLongMessage(ctx, "💬 Tu entrenamiento de hoy:\n\n" + ajuste);
-    } catch (error) {
+    // Le avisamos al chat libre que ya se hizo el check-in de hoy
+    registrarCheckinEnHistorial(estado, ajuste);
+
+    await sendLongMessage(ctx, "💬 Tu entrenamiento de hoy:\n\n" + ajuste);
+  } catch (error) {
+    if (error.message === "STRAVA_FETCH_FAILED" || error.message === "STRAVA_AUTH_FAILED") {
+      await ctx.reply("Che, no me pude conectar a tu Strava. Fijate si venció el Token o las credenciales en Render.");
+    } else {
       await ctx.reply("Error al procesar el check-in.");
       console.error(error);
     }
-    return;
   }
+  return;
+}
 }
 
   // Conversación libre
